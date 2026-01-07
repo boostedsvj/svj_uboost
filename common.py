@@ -748,6 +748,36 @@ def compute_bkg_isolatedevt_mask(mT):
     mask_bin = (padded[:-2]!=0) | (padded[2:]!=0)
     return mask_bin[bin_idx] # Extracting to per-event masking via array index
 
+def mask_each_bkg_file(cols_list, log=False):
+    """
+    Apply isolated-bin masking independently to each background file (Columns).
+
+    The isolated-bin mask is computed from the mT distribution of each individual file
+    (e.g. each QCD pT-bin), then applied to that file and combined into a larger set of
+    background files
+    """
+    out = []
+
+    for i, c in enumerate(cols_list):
+
+        # Apply mask
+        mt = c.arrays["mt"]
+        keep_evt = compute_bkg_isolatedevt_mask(mt)
+
+        # Optional log for checking effectiveness 
+        if log:
+            n_tot = len(keep_evt)
+            n_drop = np.sum(~keep_evt)
+            logger.info(
+                f"[isobin] file {i}: removed {n_drop}/{n_tot} "
+                f"({n_drop / max(n_tot,1):.2%}) events"
+            )
+
+        out.append(c.select(keep_evt))
+
+    return out
+
+
 def _create_binning(binw, left, right):
     bins = left + binw * np.arange(math.ceil((right-left)/binw)+1)
     # Force casting to python floats, as numpy values causes issues with JSON serialization
@@ -1017,15 +1047,40 @@ def columns_to_numpy(
         # Use 1/n_events as a weight per event.
         signal_weight.append((1./len_sig_cols)*np.ones(len_sig_cols))
 
-    bkg_weight = np.concatenate(bkg_weight)
-    signal_weight = np.concatenate(signal_weight)
-    # Set total signal weight equal to total bkg weight
-    signal_weight *= np.sum(bkg_weight) / np.sum(signal_weight)
-    weight = np.concatenate((bkg_weight, signal_weight))
+    # finalize X,y (allow for an option that nothing was passed)
+    X = np.concatenate(X) if len(X) else np.zeros((0, len(features)))
+    y = np.concatenate(y) if len(y) else np.zeros((0,), dtype=int)
 
-    X = np.concatenate(X)
-    y = np.concatenate(y)
+    # finalize weights
+    has_bkg = (len(bkg_weight) > 0)
+    has_sig = (len(signal_weight) > 0)
+
+    if has_bkg:
+        bkg_weight = np.concatenate(bkg_weight)
+    else:
+        bkg_weight = np.zeros((0,), dtype=float)
+
+    if has_sig:
+        signal_weight = np.concatenate(signal_weight)
+    else:
+        signal_weight = np.zeros((0,), dtype=float)
+
+    # Allow for bkg or sig only cases
+    if has_bkg and not has_sig:
+        return X, y, bkg_weight
+
+    if has_sig and not has_bkg:
+        return X, y, signal_weight
+
+    # normal case: both present -> match totals
+    signal_sum = np.sum(signal_weight)
+    bkg_sum = np.sum(bkg_weight)
+    if signal_sum > 0:
+        signal_weight *= (bkg_sum / signal_sum)
+
+    weight = np.concatenate((bkg_weight, signal_weight))
     return X, y, weight
+
 
 
 def add_key_value_to_json(json_file, key, value):
@@ -1434,7 +1489,6 @@ def apply_antiloosecutbased(cols, cut_val=0.09):
 # Relative path to the BDT
 # This specific BDT was chosen to be used during the L3 review
 bdt_model_file = 'models/svjbdt_mdark5-10_rinv0p2-0p8_withRTDDT.json'
-
 
 def split_bdt(sel):
     parts = sel.split('=')
