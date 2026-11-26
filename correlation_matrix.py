@@ -58,7 +58,6 @@ def main():
 
     # Load test samples
     qcd_cols = [Columns.load(f) for f in glob.glob(osp.join(DATADIR, "test_bkg", "Summer20UL18", "QCD_*.npz"))]
-    qcd_cols = list(filter(lambda c: c.metadata["ptbin"][0] >= 300.0, qcd_cols))
     tt_cols  = [Columns.load(f) for f in glob.glob(osp.join(DATADIR, "test_bkg", "Summer20UL18", "TTJets_*.npz"))]
     sig_cols = [Columns.load(f) for f in glob.glob(osp.join(DATADIR, "test_signal", "Private3DUL18", "*.npz"))]
 

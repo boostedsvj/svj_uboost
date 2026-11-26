@@ -58,24 +58,33 @@ def main():
 
     # Load test samples (same as your current evaluate.py)
     qcd_cols = [Columns.load(f) for f in glob.glob(DATADIR + '/test_bkg/Summer20UL18/QCD_*.npz')]
-    qcd_cols = list(filter(lambda c: c.metadata['ptbin'][0] >= 300., qcd_cols))
     ttjets_cols = [Columns.load(f) for f in glob.glob(DATADIR + '/test_bkg/Summer20UL18/TTJets_*.npz')]
-    bkg_cols = qcd_cols + ttjets_cols
+    wjets_cols  = [Columns.load(f) for f in glob.glob(DATADIR + '/test_bkg/Summer20UL18/WJets*.npz')]
+    zjets_cols  = [Columns.load(f) for f in glob.glob(DATADIR + '/test_bkg/Summer20UL18/ZJets*.npz')]
     signal_cols = [Columns.load(f) for f in glob.glob(DATADIR + '/test_signal/Private3DUL18/*.npz')]
 
     # Apply RT-DDT SR selection
     if not args.no_rtddt:
         with time_and_log("Applying RT-DDT SR selection to test samples..."):
             signal_cols = [apply_rt_signalregion_ddt(c) for c in signal_cols]
-            bkg_cols    = [apply_rt_signalregion_ddt(c) for c in bkg_cols]
+            qcd_cols    = [apply_rt_signalregion_ddt(c) for c in qcd_cols]
+            ttjets_cols = [apply_rt_signalregion_ddt(c) for c in ttjets_cols]
+            wjets_cols  = [apply_rt_signalregion_ddt(c) for c in wjets_cols]
+            zjets_cols  = [apply_rt_signalregion_ddt(c) for c in zjets_cols]
+ 
             signal_cols = [c for c in signal_cols if len(c) > 0]
-            bkg_cols    = [c for c in bkg_cols if len(c) > 0]
-            logger.info(f"After RT-DDT SR: Nsig_files={len(signal_cols)} Nbkg_files={len(bkg_cols)}")
+            qcd_cols    = [c for c in qcd_cols if len(c) > 0]
+            ttjets_cols = [c for c in ttjets_cols if len(c) > 0]
+            wjets_cols  = [c for c in wjets_cols if len(c) > 0]
+            zjets_cols  = [c for c in zjets_cols if len(c) > 0]
 
     # Apply isolated-bin mask
     if not args.no_isobin:
         with time_and_log("Applying isolated-bin mT mask to test samples..."):
-            bkg_cols = mask_each_bkg_file(bkg_cols)
+            qcd_cols    = mask_each_bkg_file(qcd_cols, label="QCD",   log=True)
+            ttjets_cols = mask_each_bkg_file(ttjets_cols, label="TT", log=True)
+            wjets_cols  = mask_each_bkg_file(wjets_cols, label="WJets", log=True)
+            zjets_cols  = mask_each_bkg_file(zjets_cols, label="ZJets", log=True)
 
     # Choose models from args or default to latest in models/
     if args.model is None:
@@ -92,9 +101,9 @@ def main():
             models[key] = m
 
     os.makedirs("plots", exist_ok=True)
-    plots(signal_cols, bkg_cols, models)
+    plots(signal_cols, qcd_cols, ttjets_cols, wjets_cols, zjets_cols, models)
 
-def plots(signal_cols, bkg_cols, models):
+def plots(signal_cols, qcd_cols, ttjets_cols, wjets_cols, zjets_cols, models):
     # Build arrays. We keep mt in X temporarily for sculpting plots.
     X, y, weight = columns_to_numpy(signal_cols, bkg_cols, features=all_features, downsample=1.)
 
@@ -151,29 +160,6 @@ def plots(signal_cols, bkg_cols, models):
     for key in scores:
         print(f'{key:50} {aucs[key]}')
 
-    # _____________________________________________
-    # ROC curves
-    fig = plt.figure(figsize=(8, 8))
-    ax = fig.gca()
-
-    for key, score in scores.items():
-        eff_bkg, eff_sig, cuts = roc_curve(y, score, sample_weight=weight)
-        ax.plot(
-            eff_bkg, eff_sig,
-            label=f'{key} (auc={aucs[key]:.3f})' if np.isfinite(aucs[key]) else f'{key} (auc=nan)'
-        )
-
-    if len(scores) <= 10:
-        ax.legend(loc='lower right')
-    ax.set_xlabel('bkg eff')
-    ax.set_ylabel('sig eff')
-    plt.savefig('plots/roc.png', bbox_inches='tight')
-    imgcat('plots/roc.png')
-    plt.close()
-
-    if len(scores) > 10:
-        logger.error('More than 10 models: Not doing individual dist/sculpting plots')
-        return
 
     # _____________________________________________
     # Score distributions
@@ -199,6 +185,32 @@ def plots(signal_cols, bkg_cols, models):
     imgcat('plots/scorehist.png')
     plt.close()
 
+    '''
+    # _____________________________________________
+    # ROC curves
+    fig = plt.figure(figsize=(8, 8))
+    ax = fig.gca()
+
+    for key, score in scores.items():
+        eff_bkg, eff_sig, cuts = roc_curve(y, score, sample_weight=weight)
+        ax.plot(
+            eff_bkg, eff_sig,
+            label=f'{key} (auc={aucs[key]:.3f})' if np.isfinite(aucs[key]) else f'{key} (auc=nan)'
+        )
+
+    if len(scores) <= 10:
+        ax.legend(loc='lower right')
+    ax.set_xlabel('bkg eff')
+    ax.set_ylabel('sig eff')
+    plt.savefig('plots/roc.png', bbox_inches='tight')
+    imgcat('plots/roc.png')
+    plt.close()
+
+    if len(scores) > 10:
+        logger.error('More than 10 models: Not doing individual dist/sculpting plots')
+        return
+    '''
+    '''
     # _____________________________________________
     # Bkg sculpting check
     n_cols = 2
@@ -233,6 +245,7 @@ def plots(signal_cols, bkg_cols, models):
     plt.savefig(outfile, bbox_inches='tight')
     imgcat(outfile)
     plt.close()
+    '''
 
 if __name__ == '__main__':
     main()

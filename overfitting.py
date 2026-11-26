@@ -22,7 +22,7 @@ def main():
     parser.add_argument('-d', '--debug', action='store_true',
                         help='Uses only small part of data set for testing')
     parser.add_argument('--downsample', type=float, default=1.0) # seems bad to downsample for KS test
-    parser.add_argument('--out', default='plots/overfit.png')
+    parser.add_argument('--out', default='plots/overfit.pdf')
     parser.add_argument('--no-rtddt', action='store_true',
                         help='Disable RT-DDT SR selection (not recommended).')
     parser.add_argument('--no-isobin', action='store_true',

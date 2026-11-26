@@ -28,36 +28,6 @@ from common import (
 # Helper functions
 #-----------------------------------------------------------------------------------------
 
-def load_cols(globs_):
-    files = []
-    for g in globs_:
-        files.extend(sorted(glob.glob(g)))
-    return [Columns.load(f) for f in files]
-
-def filter_signal_cols(cols, mz=None, mdark=10, rinv="0p3"):
-    out = []
-    for c in cols:
-        ok = True
-        if mz is not None:
-            m = c.metadata.get("mz", None)
-            if m is not None:
-                ok &= (int(m) == int(mz))
-            else:
-                ok &= (f"mMed-{mz}" in c.metadata.get("name", ""))  # fallback
-        # mdark/rinv checks
-        md = c.metadata.get("mdark", None)
-        if md is not None:
-            ok &= (int(md) == int(mdark))
-        # rinv can be string-like or stored as float
-        rv = c.metadata.get("rinv", None)
-        if rv is not None:
-            try:
-                ok &= (abs(float(rv) - 0.3) < 1e-6)
-            except Exception:
-                pass
-        out.append(c) if ok else None
-    return [c for c in out if c is not None]
-
 def build_feature_arrays(cols_list, feature_name, mt_low=None, mt_high=None):
     vals = []
     wts = []
@@ -84,7 +54,7 @@ def build_feature_arrays(cols_list, feature_name, mt_low=None, mt_high=None):
     return np.concatenate(vals), np.concatenate(wts)
 
 def plot_one(feature, series, outpath, nbins=60, logy=True, cms_rlabel=r"21.071 fb$^{-1}$ (2018)"):
-    fig = plt.figure(figsize=(8, 8))
+    fig = plt.figure(figsize=(9, 8))
     ax = fig.gca()
 
     hep.cms.label(rlabel=cms_rlabel, ax=ax)
@@ -114,28 +84,59 @@ def plot_one(feature, series, outpath, nbins=60, logy=True, cms_rlabel=r"21.071 
 
     edges = np.linspace(lo, hi, nbins + 1)
 
+    # Get the total background when doing the normalization
+
     for lab, vals, wts in series:
         if len(vals) == 0:
             continue
         h, _ = np.histogram(vals, bins=edges, weights=wts)
+
         is_signal = "SVJ" in lab
+        is_qcd = "QCD" in lab
+        is_tt = "TT" in lab
+        is_w = "W" in lab
+        is_z = "Z" in lab
+
+        # Normalize the histograms
+        area = np.sum(h)
+        if is_signal:
+            h = h/area * (3/4)
+        elif is_qcd:
+            h = (h/area) 
+        elif is_tt:
+            h = (h/area)  * (2/3)
+        elif is_w:
+            h = (h/area)  * (1/2)
+        elif is_z:
+            h = (h/area)  * (1/3)
 
         if is_signal:
-            ax.stairs(h, edges, label=lab, linewidth=1.8, linestyle="--")
+            ax.stairs(h, edges, label=lab, linewidth=1.8, linestyle="--",)
         else:
             ax.stairs(h, edges, label=lab, linewidth=1.6)#, fill=True, alpha=0.8)
 
-    ax.set_xlabel(feature)
-    ax.set_ylabel("Weighted events")
-    ax.set_xlim(edges[0], edges[-1])
+    print(feature)
+    if feature == "ecfm2b1": ax.set_xlabel(r"$M_{2}^{(1)}$")
+    elif feature == "ecfd2b1": ax.set_xlabel(r"$D_{2}^{(1)}$")
+    elif feature == "ecfc2b1": ax.set_xlabel(r"$C_{2}^{(1)}$")
+    elif feature == "ecfn2b2": ax.set_xlabel(r"$N_{2}^{(2)}$")
+    else: ax.set_xlabel(feature)
+
+    ax.set_ylabel("Training weighted events [A.U.]")
+    if "ecfm2b1" in feature: ax.set_xlim(0,0.2)
+    elif "ecfd2b1" in feature: ax.set_xlim(0, 3.5)
+    elif "ecfc2b1" in feature: ax.set_xlim(0, 1.0)
+    elif "ecfn2b2" in feature: ax.set_xlim(0, 0.5)
+    elif "ef" in feature: ax.set_xlim(0, 1)
+    else: ax.set_xlim(edges[0], edges[-1])
     ax.margins(x=0)
 
     if logy:
         ax.set_yscale("log")
         ymin, ymax = ax.get_ylim()
-        ax.set_ylim(max(ymin, 1e-3), ymax)
+        ax.set_ylim(max(ymin, 1e-6), ymax)
 
-    ax.legend(fontsize=10)
+    ax.legend(fontsize=14)
     os.makedirs(osp.dirname(outpath), exist_ok=True)
     plt.savefig(outpath, bbox_inches="tight")
     plt.close(fig)
@@ -161,6 +162,12 @@ def main():
     ap.add_argument("--tt", nargs="+", default=[
         osp.join(DATADIR, "train_bkg", "Summer20UL18", "TTJets_*.npz"),
     ])
+    ap.add_argument("--wjets", nargs="+", default=[
+        osp.join(DATADIR, "bkg_for_auc", "Summer20UL18", "WJets*.npz"),
+    ])
+    ap.add_argument("--zjets", nargs="+", default=[
+        osp.join(DATADIR, "bkg_for_auc", "Summer20UL18", "ZJets*.npz"),
+    ])
     ap.add_argument("--sig", nargs="+", default=[
         osp.join(DATADIR, "train_signal", "Private3DUL18", "*.npz"),
     ])
@@ -179,9 +186,11 @@ def main():
     ]
 
     with time_and_log("Loading columns..."):
-        qcd_cols = load_cols(args.qcd)
-        tt_cols  = load_cols(args.tt)
-        sig_cols_all = load_cols(args.sig)
+        qcd_cols = [Columns.load(f) for pat in args.qcd for f in glob.glob(pat)]
+        tt_cols  = [Columns.load(f) for pat in args.tt  for f in glob.glob(pat)]
+        w_cols  = [Columns.load(f) for pat in args.wjets  for f in glob.glob(pat)]
+        z_cols  = [Columns.load(f) for pat in args.zjets  for f in glob.glob(pat)]
+        sig_cols_all = [Columns.load(f) for pat in args.sig for f in glob.glob(pat)]
 
     # Select desired signal points
     sig_by_mz = {}
@@ -195,13 +204,13 @@ def main():
             name = c.metadata.get("name", "") or ""
             if ("mMed-" in name) and (f"mMed-{mz}" not in name):
                 ok = False
-            md = c.metadata.get("mdark", None)
-            if md is not None:
-                ok &= (int(md) == int(args.mdark))
-            rv = c.metadata.get("rinv", None)
-            if rv is not None:
+            mdark = c.metadata.get("mdark", None)
+            if mdark is not None:
+                ok &= (int(mdark) == int(args.mdark))
+            rinv = c.metadata.get("rinv", None)
+            if rinv is not None:
                 try:
-                    ok &= (abs(float(rv) - 0.3) < 1e-6)
+                    ok &= (abs(float(rinv) - 0.3) < 1e-6)
                 except Exception:
                     pass
             if ok:
@@ -213,11 +222,15 @@ def main():
         with time_and_log("Applying RT-DDT signal region..."):
             qcd_cols = [apply_rt_signalregion_ddt(c) for c in qcd_cols]
             tt_cols  = [apply_rt_signalregion_ddt(c) for c in tt_cols]
+            w_cols  = [apply_rt_signalregion_ddt(c) for c in w_cols]
+            z_cols  = [apply_rt_signalregion_ddt(c) for c in z_cols]
             for mz in list(sig_by_mz.keys()):
                 sig_by_mz[mz] = [apply_rt_signalregion_ddt(c) for c in sig_by_mz[mz]]
 
             qcd_cols = [c for c in qcd_cols if len(c) > 0]
             tt_cols  = [c for c in tt_cols if len(c) > 0]
+            w_cols  = [c for c in w_cols if len(c) > 0]
+            z_cols  = [c for c in z_cols if len(c) > 0]
             for mz in list(sig_by_mz.keys()):
                 sig_by_mz[mz] = [c for c in sig_by_mz[mz] if len(c) > 0]
 
@@ -226,6 +239,8 @@ def main():
         with time_and_log("Applying isolated-bin (bad-event) mask..."):
             qcd_cols = mask_each_bkg_file(qcd_cols)
             tt_cols  = mask_each_bkg_file(tt_cols)
+            w_cols  = mask_each_bkg_file(w_cols)
+            z_cols  = mask_each_bkg_file(z_cols)
 
     if len(qcd_cols) == 0 or len(tt_cols) == 0:
         raise RuntimeError("No QCD or no TT left after selections; cannot plot.")
@@ -238,10 +253,14 @@ def main():
     for feat in features:
         qcd_vals, qcd_w = build_feature_arrays(qcd_cols, feat, args.mt_low, args.mt_high)
         tt_vals,  tt_w  = build_feature_arrays(tt_cols,  feat, args.mt_low, args.mt_high)
+        w_vals,  w_w  = build_feature_arrays(w_cols,  feat, args.mt_low, args.mt_high)
+        z_vals,  z_w  = build_feature_arrays(z_cols,  feat, args.mt_low, args.mt_high)
 
         series = []
         series.append(("QCD", qcd_vals, qcd_w))
         series.append(("TTJets", tt_vals, tt_w))
+        series.append(("WJets", w_vals, w_w))
+        series.append(("ZJets", z_vals, z_w))
 
         # signals: normalize each signal to (QCD+TT) total weight for visual comparability
         bw = float(np.sum(qcd_w) + np.sum(tt_w))

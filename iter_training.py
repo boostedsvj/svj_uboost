@@ -21,6 +21,7 @@
 
 import os
 import os.path as osp
+import glob
 import argparse
 import pprint
 import random
@@ -52,9 +53,8 @@ DEFAULT_TRAINING_FEATURES = [
 # User defined function needed for the training ------------------------------------------
 #-----------------------------------------------------------------------------------------
 
-def filter_signal_files_by_mz(files, mz: int):
-    return [f for f in files if (f"mz{mz}" in f) or (f"mMed-{mz}" in f)]
-
+def filter_signal_files_by_mz(files, mz: int, mDark: int):
+    return [f for f in files if ((f"mz{mz}" in f) or (f"mMed-{mz}" in f)) and (f"mDark-{mDark}_" in f)]
 
 def build_bkg_arrays_separately(qcd_cols, tt_cols, features, mt_low, mt_high,
                                downsample_qcd, downsample_tt,
@@ -127,7 +127,7 @@ def parse_args():
 
     p.add_argument("--features", nargs="+", default=None)
 
-    p.add_argument("--n_repeats", type=int, default=5)
+    p.add_argument("--n_repeats", type=int, default=1)
     p.add_argument("--mt_window", type=float, default=100.0)
 
     p.add_argument("--downsample_qcd", type=float, default=0.4)
@@ -146,8 +146,8 @@ def parse_args():
     p.add_argument("--subsample", type=float, default=1.0)
     p.add_argument("--max_depth", type=int, default=6)
     p.add_argument("--min_child_weight", type=float, default=0.1)
-    p.add_argument("--n_estimators", type=int, default=100)
-    p.add_argument("--num_boost_round", type=int, default=20)
+    p.add_argument("--n_estimators", type=int, default=50)
+    p.add_argument("--num_boost_round", type=int, default=15)
 
     p.add_argument("--out", default=None)
     p.add_argument("--tag", default=None)
@@ -213,6 +213,7 @@ def main():
     sig_files_all = [f for f in expand_wildcards([args.sig_files]) if f.endswith(".npz")]
 
     # Create the iteration order
+    mDark_vals = np.array([10, 5, 1])
     low_masses = np.array([200, 250, 300, 350])
     schedule = np.repeat(low_masses, args.n_repeats)
     random.shuffle(schedule)
@@ -223,90 +224,92 @@ def main():
         mt_low  = mz - args.mt_window
         mt_high = mz + args.mt_window
 
-        sig_files = filter_signal_files_by_mz(sig_files_all, mz)
-        if not sig_files:
-            logger.warning(f"No signal files for mz={mz}; skipping.")
-            continue
+        for mDark in mDark_vals:
 
-        sig_cols = [Columns.load(f) for f in sig_files]
-        sig_cols = [apply_rt_signalregion_ddt(c) for c in sig_cols]
-
-        # Build bkg arrays separately
-        X_qcd, w_qcd, X_tt, w_tt = build_bkg_arrays_separately(
-            qcd_cols, tt_cols,
-            features=features,
-            mt_low=mt_low, mt_high=mt_high,
-            downsample_qcd=args.downsample_qcd,
-            downsample_tt=args.downsample_tt,
-        )
-
-        # TT == QCD scaling
-        if (not args.no_scale_tt_to_qcd) and (w_tt.sum() > 0) and (w_qcd.sum() > 0):
-            w_tt *= (w_qcd.sum() / w_tt.sum())
-
-        # Emphasize QCD
-        w_qcd *= float(args.qcd_factor)
-
-        if args.print_weight_summary:
-            weight_summary("TT (post-scale)", w_tt)
-            weight_summary("QCD (post-scale)", w_qcd)
-
-        # Combine bkg
-        X_bkg = np.concatenate([X_tt, X_qcd]) if (len(X_tt) or len(X_qcd)) else np.zeros((0, len(features)))
-        w_bkg = np.concatenate([w_tt, w_qcd]) if (len(w_tt) or len(w_qcd)) else np.zeros((0,))
-        y_bkg = np.zeros(len(w_bkg), dtype=int)
-
-        # Signal arrays
-        X_sig, w_sig = build_signal_arrays(sig_cols, features, mt_low, mt_high)
-        y_sig = np.ones(len(w_sig), dtype=int)
-
-        # scale signal to total bkg
-        if w_sig.sum() > 0 and w_bkg.sum() > 0:
-            w_sig *= (w_bkg.sum() / w_sig.sum())
-
-        # Dataset
-        X = np.concatenate([X_bkg, X_sig]) if (len(X_bkg) or len(X_sig)) else np.zeros((0, len(features)))
-        y = np.concatenate([y_bkg, y_sig]) if (len(y_bkg) or len(y_sig)) else np.zeros((0,), dtype=int)
-        w = np.concatenate([w_bkg, w_sig]) if (len(w_bkg) or len(w_sig)) else np.zeros((0,), dtype=float)
-
-        w *= float(args.global_weight_scale)
-
-        logger.info(
-            f"mz={mz} mt=[{mt_low},{mt_high}] N={len(y)} "
-            f"S={int(np.sum(y==1))} B={int(np.sum(y==0))} "
-            f"sumw_tt={w_tt.sum():.4g} sumw_qcd={w_qcd.sum():.4g} qcd_factor={args.qcd_factor}"
-        )
-
-        if len(y) == 0:
-            logger.warning(f"Empty batch for mz={mz}; skipping.")
-            continue
-
-        with time_and_log(f"Training iter {nLoops+1}/{len(schedule)} mz={mz}"):
-            if nLoops == 0:
-                #first training with specified starting trees (num_estimators)
-                model.fit(X, y, sample_weight=w)
-            else:
-                # new trainings adding num_boost_round more treeds
-                dtrain = xgb.DMatrix(X, label=y, weight=w)
-                params = {
-                    "booster": "gbtree",
-                    "objective": "binary:logistic",
-                    "eval_metric": "logloss",
-                    "eta": args.eta,
-                    "subsample": args.subsample,
-                    "max_depth": args.max_depth,
-                    "min_child_weight": args.min_child_weight,
-                }
-                booster = xgb.train(
-                    params=params,
-                    dtrain=dtrain,
-                    num_boost_round=args.num_boost_round,
-                    xgb_model=model.get_booster(),          
-                )
-                model._Booster = booster
-
-        if args.verbosity > 1 : logger.info(f"After iter {nLoops}: n_trees={model.get_booster().num_boosted_rounds()}")
-        nLoops += 1
+            sig_files = filter_signal_files_by_mz(sig_files_all, mz, mDark)
+            if not sig_files:
+                logger.warning(f"No signal files for mz={mz} and mDark={mDark}; skipping.")
+                continue
+         
+            sig_cols = [Columns.load(f) for f in sig_files]
+            sig_cols = [apply_rt_signalregion_ddt(c) for c in sig_cols]
+         
+            # Build bkg arrays separately
+            X_qcd, w_qcd, X_tt, w_tt = build_bkg_arrays_separately(
+                qcd_cols, tt_cols,
+                features=features,
+                mt_low=mt_low, mt_high=mt_high,
+                downsample_qcd=args.downsample_qcd,
+                downsample_tt=args.downsample_tt,
+            )
+         
+            # TT == QCD scaling
+            if (not args.no_scale_tt_to_qcd) and (w_tt.sum() > 0) and (w_qcd.sum() > 0):
+                w_tt *= (w_qcd.sum() / w_tt.sum())
+         
+            # Emphasize QCD
+            w_qcd *= float(args.qcd_factor)
+         
+            if args.print_weight_summary:
+                weight_summary("TT (post-scale)", w_tt)
+                weight_summary("QCD (post-scale)", w_qcd)
+         
+            # Combine bkg
+            X_bkg = np.concatenate([X_tt, X_qcd]) if (len(X_tt) or len(X_qcd)) else np.zeros((0, len(features)))
+            w_bkg = np.concatenate([w_tt, w_qcd]) if (len(w_tt) or len(w_qcd)) else np.zeros((0,))
+            y_bkg = np.zeros(len(w_bkg), dtype=int)
+         
+            # Signal arrays
+            X_sig, w_sig = build_signal_arrays(sig_cols, features, mt_low, mt_high)
+            y_sig = np.ones(len(w_sig), dtype=int)
+         
+            # scale signal to total bkg
+            if w_sig.sum() > 0 and w_bkg.sum() > 0:
+                w_sig *= (w_bkg.sum() / w_sig.sum())
+         
+            # Dataset
+            X = np.concatenate([X_bkg, X_sig]) if (len(X_bkg) or len(X_sig)) else np.zeros((0, len(features)))
+            y = np.concatenate([y_bkg, y_sig]) if (len(y_bkg) or len(y_sig)) else np.zeros((0,), dtype=int)
+            w = np.concatenate([w_bkg, w_sig]) if (len(w_bkg) or len(w_sig)) else np.zeros((0,), dtype=float)
+         
+            w *= float(args.global_weight_scale)
+         
+            logger.info(
+                f"mz={mz} mt=[{mt_low},{mt_high}] N={len(y)} "
+                f"S={int(np.sum(y==1))} B={int(np.sum(y==0))} "
+                f"sumw_tt={w_tt.sum():.4g} sumw_qcd={w_qcd.sum():.4g} qcd_factor={args.qcd_factor}"
+            )
+         
+            if len(y) == 0:
+                logger.warning(f"Empty batch for mz={mz}; skipping.")
+                continue
+         
+            with time_and_log(f"Training iter {nLoops+1}/{len(schedule)} mz={mz}"):
+                if nLoops == 0:
+                    #first training with specified starting trees (num_estimators)
+                    model.fit(X, y, sample_weight=w)
+                else:
+                    # new trainings adding num_boost_round more treeds
+                    dtrain = xgb.DMatrix(X, label=y, weight=w)
+                    params = {
+                        "booster": "gbtree",
+                        "objective": "binary:logistic",
+                        "eval_metric": "logloss",
+                        "eta": args.eta,
+                        "subsample": args.subsample,
+                        "max_depth": args.max_depth,
+                        "min_child_weight": args.min_child_weight,
+                    }
+                    booster = xgb.train(
+                        params=params,
+                        dtrain=dtrain,
+                        num_boost_round=args.num_boost_round,
+                        xgb_model=model.get_booster(),          
+                    )
+                    model._Booster = booster
+         
+            if args.verbosity > 1 : logger.info(f"After iter {nLoops}: n_trees={model.get_booster().num_boosted_rounds()}")
+            nLoops += 1
 
     model.save_model(out)
     logger.info(f"Saved model to {out}")
